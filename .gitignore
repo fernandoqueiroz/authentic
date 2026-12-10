@@ -4,6 +4,9 @@
 .mtj.tmp/
 *.class
 *.jar
+.env
+secrets/
+*.p12
 *.war
 *.ear
 *.nar
