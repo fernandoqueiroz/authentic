@@ -84,6 +84,9 @@ class AuthorizationIntegrationTest {
         mvc.perform(post("/oauth2/token").with(httpBasic("service", "service-secret"))
             .contentType(MediaType.APPLICATION_FORM_URLENCODED).param("grant_type", "password"))
             .andExpect(status().isBadRequest());
+        mvc.perform(post("/oauth2/token").with(httpBasic("web", "web-secret"))
+            .contentType(MediaType.APPLICATION_FORM_URLENCODED).param("grant_type", "client_credentials"))
+            .andExpect(status().isBadRequest());
         mvc.perform(post("/oauth2/token").with(httpBasic("service", "wrong"))
             .contentType(MediaType.APPLICATION_FORM_URLENCODED).param("grant_type", "client_credentials"))
             .andExpect(status().isUnauthorized());
@@ -120,6 +123,13 @@ class AuthorizationIntegrationTest {
         mvc.perform(get("/api/clients/new-client").with(admin)).andExpect(status().isOk()).andExpect(jsonPath("$.scopes[0]").value("write"));
         mvc.perform(delete("/api/clients/new-client").with(admin)).andExpect(status().isNoContent());
         mvc.perform(get("/api/clients/new-client").with(admin)).andExpect(status().isNotFound());
+        String administrator = "admin-" + UUID.randomUUID();
+        mvc.perform(post("/api/users").with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"username\":\"" + administrator + "\",\"password\":\"secure-password-123\",\"admin\":true}"))
+            .andExpect(status().isCreated());
+        mvc.perform(put("/api/users/" + administrator).with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"enabled\":false,\"admin\":false}"))
+            .andExpect(status().isConflict());
     }
 
     @Test void rejectsUnregisteredRedirectAndInvalidPkceMethod() throws Exception {
@@ -149,6 +159,15 @@ class AuthorizationIntegrationTest {
             .andExpect(status().is3xxRedirection()).andReturn().getResponse();
         String code = UriComponentsBuilder.fromUri(URI.create(response.getRedirectedUrl())).build().getQueryParams().getFirst("code");
         org.junit.jupiter.api.Assertions.assertNotNull(code);
+        var mismatchedVerifierResponse = mvc.perform(get("/oauth2/authorize").with(user("alice").roles("USER", "ADMIN"))
+            .queryParam("response_type", "code").queryParam("client_id", "web").queryParam("redirect_uri", "https://example.test/callback")
+            .queryParam("scope", "openid read admin").queryParam("state", "state456").queryParam("code_challenge", challenge).queryParam("code_challenge_method", "S256"))
+            .andExpect(status().is3xxRedirection()).andReturn().getResponse();
+        String mismatchedCode = UriComponentsBuilder.fromUri(URI.create(mismatchedVerifierResponse.getRedirectedUrl())).build().getQueryParams().getFirst("code");
+        mvc.perform(post("/oauth2/token").with(httpBasic("web", "web-secret"))
+            .contentType(MediaType.APPLICATION_FORM_URLENCODED).param("grant_type", "authorization_code").param("code", mismatchedCode)
+            .param("redirect_uri", "https://example.test/callback").param("code_verifier", verifier + "wrong"))
+            .andExpect(status().isBadRequest());
         var tokens = mvc.perform(post("/oauth2/token").with(httpBasic("web", "web-secret"))
             .contentType(MediaType.APPLICATION_FORM_URLENCODED).param("grant_type", "authorization_code").param("code", code)
             .param("redirect_uri", "https://example.test/callback").param("code_verifier", verifier))
