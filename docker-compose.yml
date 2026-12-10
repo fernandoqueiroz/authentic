@@ -1,39 +1,56 @@
-version: '2.1'
 services:
   db:
-    container_name: mysql
-    image: mysql:5.7
+    image: mysql:8.4
     restart: unless-stopped
     environment:
-      MYSQL_DATABASE: 'auth'
-      MYSQL_USER: 'root'
-      MYSQL_PASSWORD: '123456'
-      MYSQL_ROOT_PASSWORD: '123456'
-    ports:
-      - '3306:3306'
-    expose:
-      - '3306'
+      MYSQL_DATABASE: ${MYSQL_DATABASE:?Set MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER:?Set MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASS:?Set MYSQL_PASS}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD}
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
     networks:
       - authentic
-    volumes:
-      - ./docker:/etc/mysql/mysql.conf.d
+
   webserver:
-    container_name: authentic
+    build: .
     image: authentic
     restart: unless-stopped
     environment:
-      - "MYSQL_HOST=172.17.0.1"
-      - "MYSQL_USER=root"
-      - "MYSQL_PASS=123456"
+      DATABASE_URL: jdbc:mysql://db:3306/${MYSQL_DATABASE:?Set MYSQL_DATABASE}
+      DATABASE_USER: ${MYSQL_USER:?Set MYSQL_USER}
+      DATABASE_PASSWORD: ${MYSQL_PASS:?Set MYSQL_PASS}
+      AUTH_ISSUER: ${AUTH_ISSUER:?Set AUTH_ISSUER}
+      AUTH_AUDIENCE: ${AUTH_AUDIENCE:-authentic-api}
+      AUTH_KEYSTORE: file:/run/secrets/signing.p12
+      AUTH_KEYSTORE_PASSWORD: ${AUTH_KEYSTORE_PASSWORD:?Set AUTH_KEYSTORE_PASSWORD}
+      AUTH_KEY_ALIAS: ${AUTH_KEY_ALIAS:?Set AUTH_KEY_ALIAS}
+      AUTH_KEY_PASSWORD: ${AUTH_KEY_PASSWORD:?Set AUTH_KEY_PASSWORD}
+      AUTHENTIC_BOOTSTRAP_ENABLED: ${AUTHENTIC_BOOTSTRAP_ENABLED:-false}
+      AUTHENTIC_BOOTSTRAP_USERNAME: ${AUTHENTIC_BOOTSTRAP_USERNAME:-}
+      AUTHENTIC_BOOTSTRAP_PASSWORD: ${AUTHENTIC_BOOTSTRAP_PASSWORD:-}
+      AUTHENTIC_BOOTSTRAP_CLIENT_ID: ${AUTHENTIC_BOOTSTRAP_CLIENT_ID:-}
+      AUTHENTIC_BOOTSTRAP_CLIENT_SECRET: ${AUTHENTIC_BOOTSTRAP_CLIENT_SECRET:-}
+      AUTHENTIC_BOOTSTRAP_REDIRECT_URI: ${AUTHENTIC_BOOTSTRAP_REDIRECT_URI:-}
+    volumes:
+      - ${AUTH_KEYSTORE_PATH:?Set AUTH_KEYSTORE_PATH}:/run/secrets/signing.p12:ro
     ports:
-      - '8085:8085'
-    expose:
-      - '8085'
+      - "8085:8085"
+    depends_on:
+      db:
+        condition: service_healthy
     networks:
       - authentic
-    depends_on:
-      - "db"
+
 networks:
   authentic:
     driver: bridge
 
+volumes:
+  mysql_data:

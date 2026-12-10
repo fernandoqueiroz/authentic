@@ -1,0 +1,5 @@
+.git
+.env
+secrets
+**/*.p12
+**/*.jks

@@ -1,0 +1,16 @@
+spring:
+  application:
+    name: authentic
+  datasource:
+    url: ${DATABASE_URL:jdbc:mysql://localhost:3306/authentic}
+    username: ${DATABASE_USER}
+    password: ${DATABASE_PASSWORD}
+server:
+  port: ${PORT:8085}
+authentic:
+  issuer: ${AUTH_ISSUER}
+  audience: ${AUTH_AUDIENCE:authentic-api}
+  keystore: ${AUTH_KEYSTORE}
+  keystore-password: ${AUTH_KEYSTORE_PASSWORD}
+  key-alias: ${AUTH_KEY_ALIAS}
+  key-password: ${AUTH_KEY_PASSWORD}
