@@ -1,7 +1,7 @@
 FROM eclipse-temurin:21-jre
 
 WORKDIR /app
-COPY target/authentic-0.0.1-SNAPSHOT.jar /app/authentic.jar
+COPY target/authentic-*.jar /app/authentic.jar
 
 EXPOSE 8085
 

@@ -4,7 +4,7 @@
 
 ## Start locally
 
-You need a Java 21 JDK with `keytool`, Maven 3.6.3 or later, and Docker with the Compose plugin. Run the commands from the repository root. [Spring Boot build requirements](https://docs.spring.io/spring-boot/3.5/system-requirements.html)
+For a local source build, you need a Java 21 JDK with `keytool`, Maven 3.6.3 or later, and Docker with the Compose plugin. To install a CI-built package, you need Docker with the Compose plugin; check out the same commit as the successful GitHub Actions run, download its versioned JAR and `.sha256` file from the **authentic** artifact, and put both files in `target/`. Run commands from the repository root. [Spring Boot build requirements](https://docs.spring.io/spring-boot/3.5/system-requirements.html)
 
 ### 1. Configure the installation
 
@@ -28,11 +28,26 @@ At the prompt, enter the password configured in `.env`. If you changed the alias
 
 ### 3. Build and start
 
+Choose one way to prepare the JAR. For an installation from a downloaded CI artifact, verify its checksum and place the JAR in `target/`:
+
 ```sh
-mvn clean package
+(cd target && sha256sum --check authentic-VERSION.jar.sha256)
+```
+
+Replace `VERSION` with the version in the downloaded filename. The checksum file must be alongside the JAR. Alternatively, build it from source with Java 21 and Maven:
+
+```sh
+mvn --batch-mode clean package
+```
+
+Build the local Docker image and start the stack:
+
+```sh
 docker compose up --build -d
 docker compose logs -f webserver
 ```
+
+The CI workflow runs the test suite against H2 and MySQL 8.4, then attaches the versioned JAR and SHA-256 checksum to the workflow run for review and download. It does not publish a container image or create a GitHub Release.
 
 Once the web server has started, press Ctrl+C to stop following logs. The stack keeps running. Check that discovery returns JSON with `issuer` set to `http://localhost:8085` for the example configuration.
 
@@ -59,4 +74,4 @@ MySQL keeps the provisioned records. Bootstrap skips users and clients whose ide
 - **Persistence.** MySQL stays on the Compose network and stores data in the `mysql_data` volume. `docker compose down` preserves the volume. `docker compose down -v` deletes it.
 - **Backups.** Back up the database and signing keystore separately. A restart keeps the same signing identity when the keystore and its active alias stay the same.
 - **Signing key rotation.** Add a new RSA key to the keystore under a new alias. Keep the previous public certificate under its original alias, set `AUTH_KEY_ALIAS` to the new alias and recreate the web service. Verify that `/oauth2/jwks` lists both key IDs. Remove the retired certificate after all tokens signed with it have expired.
-- **Startup errors.** Check `docker compose ps` and `docker compose logs webserver db`. If the Docker build cannot find the JAR, run `mvn clean package` first. If the app cannot load the signing key, check the file path, alias and both passwords.
+- **Startup errors.** Check `docker compose ps` and `docker compose logs webserver db`. If the Docker build cannot find the JAR, confirm a single `target/authentic-*.jar` exists (downloaded or built locally). If the app cannot load the signing key, check the file path, alias and both passwords.

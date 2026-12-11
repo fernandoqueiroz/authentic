@@ -83,12 +83,32 @@ public class SecurityConfig {
     }
 
     @Bean @Order(2)
-    SecurityFilterChain api(HttpSecurity http, JwtAuthenticationConverter converter) throws Exception {
+    SecurityFilterChain api(HttpSecurity http, JwtAuthenticationConverter converter, JdbcUserDetailsManager users,
+                            OAuth2AuthorizationService authorizations) throws Exception {
         http.securityMatcher("/api/**").authorizeHttpRequests(requests -> requests.anyRequest().access((authentication, context) -> {
                 var authorities = authentication.get().getAuthorities();
-                return new org.springframework.security.authorization.AuthorizationDecision(
+                boolean permitted =
                     authorities.stream().anyMatch(a -> a.getAuthority().equals("ROLE_ADMIN")) &&
-                    authorities.stream().anyMatch(a -> a.getAuthority().equals("SCOPE_admin")));
+                    authorities.stream().anyMatch(a -> a.getAuthority().equals("SCOPE_admin"));
+                if (permitted) {
+                    if (authentication.get() instanceof org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken jwt) {
+                        var authorization = authorizations.findByToken(jwt.getToken().getTokenValue(), OAuth2TokenType.ACCESS_TOKEN);
+                        permitted = authorization != null && authorization.getAccessToken() != null
+                            && authorization.getAccessToken().isActive();
+                    } else {
+                        permitted = false;
+                    }
+                }
+                if (permitted) {
+                    try {
+                        var current = users.loadUserByUsername(authentication.get().getName());
+                        permitted = current.isEnabled() && current.getAuthorities().stream()
+                            .anyMatch(a -> a.getAuthority().equals("ROLE_ADMIN"));
+                    } catch (org.springframework.security.core.userdetails.UsernameNotFoundException e) {
+                        permitted = false;
+                    }
+                }
+                return new org.springframework.security.authorization.AuthorizationDecision(permitted);
             }))
             .csrf(csrf -> csrf.disable()).sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .oauth2ResourceServer(resource -> resource.jwt(jwt -> jwt.jwtAuthenticationConverter(converter)));
@@ -102,6 +122,11 @@ public class SecurityConfig {
     }
 
     @Bean PasswordEncoder passwordEncoder() { return new BCryptPasswordEncoder(); }
+    @Bean
+    org.springframework.security.core.session.SessionRegistry sessionRegistry(
+            org.springframework.session.FindByIndexNameSessionRepository<? extends org.springframework.session.Session> sessions) {
+        return new org.springframework.session.security.SpringSessionBackedSessionRegistry<>(sessions);
+    }
     @Bean JdbcUserDetailsManager users(DataSource dataSource) { return new JdbcUserDetailsManager(dataSource); }
     @Bean RegisteredClientRepository clients(JdbcTemplate jdbc) { return new JdbcRegisteredClientRepository(jdbc); }
     @Bean OAuth2AuthorizationService authorizations(JdbcTemplate jdbc, RegisteredClientRepository clients) { return new JdbcOAuth2AuthorizationService(jdbc, clients); }
@@ -142,13 +167,27 @@ public class SecurityConfig {
     }
 
     @Bean OAuth2TokenCustomizer<JwtEncodingContext> tokenCustomizer(@Value("${authentic.audience}") String audience,
-                                                                    @Value("${authentic.key-alias}") String keyAlias) {
+                                                                    @Value("${authentic.key-alias}") String keyAlias,
+                                                                    JdbcUserDetailsManager users) {
         return context -> {
             context.getJwsHeader().keyId(keyAlias);
+            org.springframework.security.core.userdetails.UserDetails currentUser = null;
+            if (!org.springframework.security.oauth2.core.AuthorizationGrantType.CLIENT_CREDENTIALS.equals(context.getAuthorizationGrantType())) {
+                String username = context.getAuthorization() != null
+                    ? context.getAuthorization().getPrincipalName() : context.getPrincipal().getName();
+                try {
+                    currentUser = users.loadUserByUsername(username);
+                } catch (org.springframework.security.core.userdetails.UsernameNotFoundException e) {
+                    throw new org.springframework.security.oauth2.core.OAuth2AuthenticationException("invalid_grant");
+                }
+                if (!currentUser.isEnabled()) {
+                    throw new org.springframework.security.oauth2.core.OAuth2AuthenticationException("invalid_grant");
+                }
+            }
             if (OAuth2TokenType.ACCESS_TOKEN.equals(context.getTokenType())) {
                 context.getClaims().audience(new java.util.ArrayList<>(List.of(audience)));
-                if (!org.springframework.security.oauth2.core.AuthorizationGrantType.CLIENT_CREDENTIALS.equals(context.getAuthorizationGrantType()) && !context.getPrincipal().getAuthorities().isEmpty()) {
-                    context.getClaims().claim("roles", context.getPrincipal().getAuthorities().stream()
+                if (currentUser != null) {
+                    context.getClaims().claim("roles", currentUser.getAuthorities().stream()
                         .map(authority -> authority.getAuthority()).filter(role -> role.startsWith("ROLE_")).collect(java.util.stream.Collectors.toCollection(java.util.ArrayList::new)));
                 }
             }

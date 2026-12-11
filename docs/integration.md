@@ -44,12 +44,15 @@ Send an access token from an interactive sign-in with both the `admin` scope and
 | `GET /api/users/{username}` | Inspect a user |
 | `PUT /api/users/{username}` | Set both `enabled` and `admin` |
 | `PUT /api/users/{username}/password` | Set a new `password` |
+| `POST /api/users/{username}/revoke-access` | End Authentic sessions and revoke stored user authorizations |
 | `POST /api/clients` | Register a client |
 | `GET /api/clients/{clientId}` | Inspect a client |
 | `PUT /api/clients/{clientId}` | Replace the client configuration and supply its secret |
 | `DELETE /api/clients/{clientId}` | Remove the client and its saved authorizations and consent |
 
 ### Register a service client
+
+Disabling a user or resetting their password also ends their Authentic sessions and revokes stored user authorizations. The administration API checks whether the bearer token remains active. Other resource servers validating JWTs locally can accept an already issued access token until it expires.
 
 Send the following JSON to `POST /api/clients` with `Content-Type: application/json` and `Authorization: Bearer <access-token>`. Replace the sample secret with a unique ASCII secret of 24–72 characters. A successful registration returns HTTP `201`.
 
@@ -60,8 +63,9 @@ Send the following JSON to `POST /api/clients` with `Content-Type: application/j
   "interactive": false,
   "refreshTokens": false,
   "redirectUris": [],
+  "postLogoutRedirectUris": [],
   "scopes": ["reports.read"]
 }
 ```
 
-For a web application, set `interactive` to `true`, supply its callback URI in `redirectUris`, include `openid` in `scopes`, and set `refreshTokens` to `true` if the backend needs refresh tokens.
+For a web application, set `interactive` to `true`, supply its callback URI in `redirectUris`, and optionally supply allowed logout return URIs in `postLogoutRedirectUris`. Both URI sets use the same validation rules: HTTPS is required except for HTTP localhost or 127.0.0.1, and fragments and user info are rejected. Include `openid` in `scopes`, and set `refreshTokens` to `true` if the backend needs refresh tokens. `postLogoutRedirectUris` is optional and may be omitted when no logout return URI is needed.

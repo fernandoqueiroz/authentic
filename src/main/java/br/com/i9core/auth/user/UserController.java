@@ -57,6 +57,12 @@ public class UserController {
         users.changePassword(username, request.password());
     }
 
+    @PostMapping("/{username}/revoke-access")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void revokeAccess(@PathVariable String username) {
+        users.revokeAccess(username);
+    }
+
     private static UserResponse response(UserDetails user) {
         return new UserResponse(user.getUsername(), user.isEnabled(), user.getAuthorities().stream()
             .map(authority -> authority.getAuthority()).toList());
