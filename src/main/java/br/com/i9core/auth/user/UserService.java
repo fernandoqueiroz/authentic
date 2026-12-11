@@ -54,11 +54,23 @@ public class UserService {
         }
         users.updateUser(User.withUsername(username).password(current.getPassword()).disabled(!enabled)
             .roles(admin ? new String[]{"USER", "ADMIN"} : new String[]{"USER"}).build());
+        if (current.isEnabled() && !enabled) {
+            revokeAccess(username);
+        }
         return get(username);
     }
 
+    @Transactional
     public void changePassword(String username, String password) {
         UserDetails current = get(username);
         users.updateUser(User.withUserDetails(current).password(encoder.encode(password)).build());
+        revokeAccess(username);
+    }
+
+    @Transactional
+    public void revokeAccess(String username) {
+        get(username);
+        jdbc.update("delete from SPRING_SESSION where PRINCIPAL_NAME = ?", username);
+        jdbc.update("delete from oauth2_authorization where principal_name = ? and authorization_grant_type <> 'client_credentials'", username);
     }
 }

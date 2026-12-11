@@ -37,6 +37,8 @@ class AuthorizationIntegrationTest {
     @Autowired RegisteredClientRepository clients;
     @Autowired PasswordEncoder encoder;
     @Autowired ObjectMapper mapper;
+    @Autowired org.springframework.security.provisioning.JdbcUserDetailsManager users;
+    @Autowired org.springframework.security.oauth2.server.authorization.OAuth2AuthorizationService authorizations;
 
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) throws Exception {
@@ -58,6 +60,8 @@ class AuthorizationIntegrationTest {
     }
 
     @BeforeEach void setup() {
+        if (!users.userExists("alice")) users.createUser(org.springframework.security.core.userdetails.User.withUsername("alice")
+            .password(encoder.encode("test-password-123")).roles("USER", "ADMIN").build());
         if (clients.findByClientId("service") == null) clients.save(RegisteredClient.withId(UUID.randomUUID().toString())
             .clientId("service").clientSecret(encoder.encode("service-secret"))
             .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_BASIC)
@@ -66,7 +70,7 @@ class AuthorizationIntegrationTest {
             .clientId("web").clientSecret(encoder.encode("web-secret"))
             .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_BASIC)
             .authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE).authorizationGrantType(AuthorizationGrantType.REFRESH_TOKEN)
-            .redirectUri("https://example.test/callback").scope("openid").scope("read").scope("admin")
+            .redirectUri("https://example.test/callback").postLogoutRedirectUri("https://example.test/signed-out").scope("openid").scope("read").scope("admin")
             .clientSettings(ClientSettings.builder().requireProofKey(true).build())
             .tokenSettings(TokenSettings.builder().reuseRefreshTokens(false).build()).build());
         if (clients.findByClientId("loopback") == null) clients.save(RegisteredClient.withId(UUID.randomUUID().toString())
@@ -75,6 +79,14 @@ class AuthorizationIntegrationTest {
             .authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
             .redirectUri("http://127.0.0.1:9000/callback").scope("openid")
             .clientSettings(ClientSettings.builder().requireProofKey(true).build()).build());
+        var issued = java.time.Instant.now();
+        var mockToken = new org.springframework.security.oauth2.core.OAuth2AccessToken(
+            org.springframework.security.oauth2.core.OAuth2AccessToken.TokenType.BEARER, "token",
+            issued, issued.plusSeconds(3600));
+        authorizations.save(org.springframework.security.oauth2.server.authorization.OAuth2Authorization
+            .withRegisteredClient(clients.findByClientId("web")).id("test-mock-authorization")
+            .principalName("alice").authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
+            .accessToken(mockToken).build());
     }
 
     @Test void serviceCanObtainTokenAndPasswordGrantIsRejected() throws Exception {
@@ -95,7 +107,7 @@ class AuthorizationIntegrationTest {
     @Test void administrationRequiresRoleAndScope() throws Exception {
         mvc.perform(get("/api/users")).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/users").with(jwt().authorities(() -> "ROLE_ADMIN"))).andExpect(status().isForbidden());
-        mvc.perform(get("/api/users").with(jwt().authorities(() -> "ROLE_ADMIN", () -> "SCOPE_admin"))).andExpect(status().isOk());
+        mvc.perform(get("/api/users").with(jwt().jwt(j -> j.subject("alice")).authorities(() -> "ROLE_ADMIN", () -> "SCOPE_admin"))).andExpect(status().isOk());
     }
 
     @Test void discoveryAndPublicKeysAreAvailable() throws Exception {
@@ -106,8 +118,57 @@ class AuthorizationIntegrationTest {
             .andExpect(jsonPath("$.keys[0].d").doesNotExist()).andExpect(jsonPath("$.keys[1].d").doesNotExist());
     }
 
+    @Test void administratorCanRevokeAllSessionsAndExistingAccess() throws Exception {
+        var first = mvc.perform(post("/login").with(csrf()).param("username", "alice").param("password", "test-password-123"))
+            .andExpect(authenticated().withUsername("alice")).andReturn().getResponse().getCookie("SESSION");
+        var second = mvc.perform(post("/login").with(csrf()).param("username", "alice").param("password", "test-password-123"))
+            .andExpect(authenticated().withUsername("alice")).andReturn().getResponse().getCookie("SESSION");
+        var admin = jwt().jwt(j -> j.subject("alice")).authorities(() -> "ROLE_ADMIN", () -> "SCOPE_admin");
+        mvc.perform(post("/api/users/alice/revoke-access").with(admin)).andExpect(status().isNoContent());
+        mvc.perform(get("/api/users").with(admin)).andExpect(status().isForbidden());
+        for (var cookie : java.util.List.of(first, second)) {
+            mvc.perform(get("/oauth2/authorize").cookie(cookie).accept(MediaType.TEXT_HTML)
+                .queryParam("response_type", "code").queryParam("client_id", "web")
+                .queryParam("redirect_uri", "https://example.test/callback").queryParam("scope", "openid")
+                .queryParam("code_challenge", "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG")
+                .queryParam("code_challenge_method", "S256"))
+                .andExpect(status().is3xxRedirection()).andExpect(redirectedUrlPattern("**/login"));
+        }
+    }
+
+    @Test void loginSessionCanCompleteOidcAndCallUserInfo() throws Exception {
+        String verifier = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~";
+        String challenge = Base64.getUrlEncoder().withoutPadding().encodeToString(
+            MessageDigest.getInstance("SHA-256").digest(verifier.getBytes(StandardCharsets.US_ASCII)));
+        var login = mvc.perform(post("/login").with(csrf())
+            .param("username", "alice").param("password", "test-password-123"))
+            .andExpect(authenticated().withUsername("alice")).andReturn().getResponse();
+        var redirect = mvc.perform(get("/oauth2/authorize").cookie(login.getCookie("SESSION"))
+            .queryParam("response_type", "code").queryParam("client_id", "web")
+            .queryParam("redirect_uri", "https://example.test/callback").queryParam("scope", "openid")
+            .queryParam("state", "test-state").queryParam("nonce", "test-nonce")
+            .queryParam("code_challenge", challenge).queryParam("code_challenge_method", "S256"))
+            .andExpect(status().is3xxRedirection()).andReturn().getResponse().getRedirectedUrl();
+        var params = UriComponentsBuilder.fromUri(URI.create(redirect)).build().getQueryParams();
+        org.junit.jupiter.api.Assertions.assertEquals("test-state", params.getFirst("state"));
+        var tokens = mvc.perform(post("/oauth2/token").with(httpBasic("web", "web-secret"))
+            .contentType(MediaType.APPLICATION_FORM_URLENCODED).param("grant_type", "authorization_code")
+            .param("code", params.getFirst("code")).param("redirect_uri", "https://example.test/callback")
+            .param("code_verifier", verifier)).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        var json = mapper.readTree(tokens);
+        org.junit.jupiter.api.Assertions.assertTrue(json.hasNonNull("id_token"));
+        mvc.perform(get("/userinfo").header("Authorization", "Bearer " + json.get("access_token").asText()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.sub").value("alice"));
+        mvc.perform(get("/connect/logout").cookie(login.getCookie("SESSION"))
+            .queryParam("id_token_hint", json.get("id_token").asText())
+            .queryParam("post_logout_redirect_uri", "https://example.test/signed-out")
+            .queryParam("state", "logout-state"))
+            .andExpect(status().is3xxRedirection())
+            .andExpect(redirectedUrl("https://example.test/signed-out?state=logout-state"));
+    }
+
     @Test void administratorManagesUsersAndClientsWithoutReturningSecrets() throws Exception {
-        var admin = jwt().authorities(() -> "ROLE_ADMIN", () -> "SCOPE_admin");
+        var admin = jwt().jwt(j -> j.subject("alice")).authorities(() -> "ROLE_ADMIN", () -> "SCOPE_admin");
         String username = "user-" + UUID.randomUUID();
         mvc.perform(post("/api/users").with(admin).contentType(MediaType.APPLICATION_JSON)
             .content("{\"username\":\"" + username + "\",\"password\":\"secure-password-123\",\"admin\":false}"))
@@ -128,6 +189,9 @@ class AuthorizationIntegrationTest {
             .content("{\"username\":\"" + administrator + "\",\"password\":\"secure-password-123\",\"admin\":true}"))
             .andExpect(status().isCreated());
         mvc.perform(put("/api/users/" + administrator).with(admin).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"enabled\":false,\"admin\":false}"))
+            .andExpect(status().isOk());
+        mvc.perform(put("/api/users/alice").with(admin).contentType(MediaType.APPLICATION_JSON)
             .content("{\"enabled\":false,\"admin\":false}"))
             .andExpect(status().isConflict());
     }
@@ -186,6 +250,24 @@ class AuthorizationIntegrationTest {
             .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         String rotated = mapper.readTree(refreshed).get("refresh_token").asText();
         org.junit.jupiter.api.Assertions.assertNotEquals(refresh, rotated);
+        var alice = users.loadUserByUsername("alice");
+        try {
+            users.updateUser(org.springframework.security.core.userdetails.User.withUserDetails(alice).authorities("ROLE_USER").build());
+            mvc.perform(get("/api/users").header("Authorization", "Bearer " + access)).andExpect(status().isForbidden());
+            String reducedTokens = mvc.perform(post("/oauth2/token").with(httpBasic("web", "web-secret"))
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED).param("grant_type", "refresh_token").param("refresh_token", rotated))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+            String reducedAccess = mapper.readTree(reducedTokens).get("access_token").asText();
+            rotated = mapper.readTree(reducedTokens).get("refresh_token").asText();
+            mvc.perform(get("/api/users").header("Authorization", "Bearer " + reducedAccess)).andExpect(status().isForbidden());
+            users.updateUser(org.springframework.security.core.userdetails.User.withUserDetails(alice).disabled(true).build());
+            mvc.perform(get("/api/users").header("Authorization", "Bearer " + access)).andExpect(status().isForbidden());
+            mvc.perform(post("/oauth2/token").with(httpBasic("web", "web-secret"))
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED).param("grant_type", "refresh_token").param("refresh_token", rotated))
+                .andExpect(status().isBadRequest());
+        } finally {
+            users.updateUser(alice);
+        }
         mvc.perform(post("/oauth2/revoke").with(httpBasic("web", "web-secret"))
             .contentType(MediaType.APPLICATION_FORM_URLENCODED).param("token", rotated)).andExpect(status().isOk());
         mvc.perform(post("/oauth2/introspect").with(httpBasic("web", "web-secret"))
